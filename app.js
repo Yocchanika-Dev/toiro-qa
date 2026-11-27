@@ -89,6 +89,7 @@ function createApp(pool) {
     await pool.query('UPDATE notifications SET is_read=TRUE WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
     res.redirect(303, await answerLocation(notice.question_id,notice.answer_id));
   });
+  // 一覧表示：Expressが検索条件をURLから読み、pg経由でDBから取得した行をEJSへ渡す。
   app.get('/questions', async (req, res) => {
     const page = pageNumber(req.query.page);
     const keyword = text(req.query.q).slice(0, 150);
@@ -157,6 +158,8 @@ function createApp(pool) {
   function forbidden(res) { return res.status(403).render('error', { title: '操作できません', message: '自分の投稿だけを編集・削除できます。' }); }
 
   // Create：フォーム値を検証し、プレースホルダーでDBへ保存する。
+  // 入力値は req.body、投稿者名とユーザーIDはログイン中の req.user から取る。
+  // SQLの $1〜$5 は値の配列に対応する。RETURNING id で取得したIDを詳細URLに使う。
   app.post('/questions', requireUser, async (req, res) => {
     const { data, errors } = validate({ ...req.body, author_name: req.user.display_name });
     if (errors.length) return res.status(422).render('form', { title: '質問する', question: data, errors, editing: false });
@@ -208,6 +211,8 @@ function createApp(pool) {
     res.redirect(303, req.body.answer_id ? await answerLocation(question.id,req.body.answer_id) : answersPage(question.id,req.body.page));
   });
   // Update：URLのIDで対象を特定。投稿者名は元の値を保持する。
+  // req.params.id は対象の質問、req.user.id は操作している人を表す。
+  // 所有者を確認し、UPDATEのWHERE句でも質問IDと所有者IDの両方で対象を絞る。
   app.post('/questions/:id/edit', requireUser, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
@@ -218,6 +223,7 @@ function createApp(pool) {
     if (!result.rows.length) return missing(res);
     res.redirect(303, `/questions/${question.id}`);
   });
+  // GETは確認画面を表示する。ユーザーが確定するとPOSTが削除を実行する。
   app.get('/questions/:id/delete', requireUser, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
@@ -225,6 +231,7 @@ function createApp(pool) {
     res.render('delete', { title: '質問の削除', question });
   });
   // Delete：外部キーのON DELETE CASCADEで関連回答も同時に削除される。
+  // 回答の連動削除は db/schema.sql の answers.question_id にある制約をPostgreSQLが実行する。
   app.post('/questions/:id/delete', requireUser, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
