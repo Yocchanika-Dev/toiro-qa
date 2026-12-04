@@ -86,6 +86,10 @@ test('共有頻度制限・ロック妨害防止・ページ分割・Preview分�
   for(let i=0;i<10;i++)assert.equal((await post('/questions',{title:'頻度検証',content:'内容',category:'授業'})).status,303);
   assert.equal((await post('/questions',{title:'制限される質問',content:'内容',category:'授業'})).status,429);
   assert.equal(Number((await pool.query("SELECT count(*) AS n FROM questions WHERE title='制限される質問'")).rows[0].n),0);
+  // Matched route variants share the same counters.
+  assert.equal((await post('/Questions/', {title:'頻度検証',content:'内容',category:'授業'})).status,429);
+  await pool.query('UPDATE auth_attempts SET attempts=180 WHERE key_hash=$1',[keyFor('read-source','127.0.0.1')]);
+  assert.equal((await fetch(base+'/questions',{method:'HEAD'})).status,429);
   const previousVercel=process.env.VERCEL;
   try{
     delete process.env.VERCEL;
