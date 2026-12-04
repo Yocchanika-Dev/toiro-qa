@@ -50,19 +50,21 @@ function createApp(pool) {
     if (req.method === 'POST') {
       if (!await limiter.enforce(req,res,'write-source',clientAddress(req),120,60)) return;
       if (req.user && !await limiter.enforce(req,res,'write-user',req.user.id,90,60)) return;
-      const scope = req.path === '/questions' ? 'new-question' : /^\/questions\/\d+\/answers$/.test(req.path) ? 'new-answer' : '';
-      if (scope && req.user && !await limiter.enforce(req,res,scope,req.user.id,scope === 'new-question' ? 10 : 30,600)) return;
-    }
-    if (req.method === 'GET' && (req.path === '/questions' || req.path === '/notifications' || /^\/questions\/\d+$/.test(req.path))) {
-      if (!await limiter.enforce(req,res,'read-source',clientAddress(req),180,60)) return;
     }
     next();
   });
 
+  const limitReads = async (req, res, next) => {
+    if (await limiter.enforce(req, res, 'read-source', clientAddress(req), 180, 60)) next();
+  };
+  const limitPosts = (scope, limit) => async (req, res, next) => {
+    if (await limiter.enforce(req, res, scope, req.user.id, limit, 600)) next();
+  };
+
   app.get('/', (req, res) => res.redirect('/questions'));
   app.get('/guide', (req, res) => res.render('guide', { title: 'この場所の使い方' }));
   app.get('/health', async (req, res) => { await pool.query('SELECT 1'); res.json({ status: 'ok' }); });
-  app.get('/notifications', requireUser, async (req, res) => {
+  app.get('/notifications', limitReads, requireUser, async (req, res) => {
     const filter = req.query.filter === 'unread' ? 'unread' : 'all';
     const page = pageNumber(req.query.page);
     const { rows } = await pool.query(`SELECT n.id,n.is_read,n.created_at,a.author_name,substring(a.content from 1 for 160) AS content,a.id AS answer_id,q.id AS question_id,q.title
@@ -89,7 +91,7 @@ function createApp(pool) {
     await pool.query('UPDATE notifications SET is_read=TRUE WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
     res.redirect(303, await answerLocation(notice.question_id,notice.answer_id));
   });
-  app.get('/questions', async (req, res) => {
+  app.get('/questions', limitReads, async (req, res) => {
     const page = pageNumber(req.query.page);
     const keyword = text(req.query.q).slice(0, 150);
     const category = text(req.query.category);
@@ -157,13 +159,13 @@ function createApp(pool) {
   function forbidden(res) { return res.status(403).render('error', { title: '操作できません', message: '自分の投稿だけを編集・削除できます。' }); }
 
   // Create：フォーム値を検証し、プレースホルダーでDBへ保存する。
-  app.post('/questions', requireUser, async (req, res) => {
+  app.post('/questions', requireUser, limitPosts('new-question', 10), async (req, res) => {
     const { data, errors } = validate({ ...req.body, author_name: req.user.display_name });
     if (errors.length) return res.status(422).render('form', { title: '質問する', question: data, errors, editing: false });
     const { rows } = await pool.query('INSERT INTO questions (title, content, author_name, category, user_id) VALUES ($1,$2,$3,$4,$5) RETURNING id', [data.title, data.content, data.author_name, data.category, req.user.id]);
     res.redirect(303, `/questions/${rows[0].id}`);
   });
-  app.get('/questions/:id', async (req, res) => {
+  app.get('/questions/:id', limitReads, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
     const page = pageNumber(req.query.page);
@@ -233,7 +235,7 @@ function createApp(pool) {
     if (!result.rows.length) return missing(res);
     res.redirect(303, '/questions');
   });
-  app.post('/questions/:id/answers', requireUser, async (req, res) => {
+  app.post('/questions/:id/answers', requireUser, limitPosts('new-answer', 30), async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
     const { data, errors } = validate({ ...req.body, author_name: req.user.display_name }, false);
