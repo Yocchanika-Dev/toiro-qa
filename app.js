@@ -45,6 +45,9 @@ function createApp(pool) {
     res.locals.date = value => new Date(value).toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
     next();
   });
+  // アプリの応答だけを確認するため、セッションとDBを参照しない。
+  app.get('/health', (req, res) => res.set('Cache-Control', 'no-store').json({ status: 'ok' }));
+
   installAuth(app, pool, limiter);
   app.use(async (req,res,next) => {
     if (req.method === 'POST') {
@@ -63,7 +66,6 @@ function createApp(pool) {
 
   app.get('/', (req, res) => res.redirect('/questions'));
   app.get('/guide', (req, res) => res.render('guide', { title: 'この場所の使い方' }));
-  app.get('/health', async (req, res) => { await pool.query('SELECT 1'); res.json({ status: 'ok' }); });
   app.get('/notifications', limitReads, requireUser, async (req, res) => {
     const filter = req.query.filter === 'unread' ? 'unread' : 'all';
     const page = pageNumber(req.query.page);
