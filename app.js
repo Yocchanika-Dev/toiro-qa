@@ -25,10 +25,6 @@ function createApp(pool) {
   app.use(express.urlencoded({ extended: false, limit: '64kb' }));
   app.use((req, res, next) => {
     req.body ||= {};
-    res.locals.currentPath = req.path;
-    res.locals.navCategory = text(req.query.category);
-    res.locals.navStatus = text(req.query.status);
-    res.locals.navSort = text(req.query.sort);
     res.locals.currentUser = null;
     res.locals.csrfToken = '';
     res.set('X-Content-Type-Options', 'nosniff');
@@ -48,6 +44,8 @@ function createApp(pool) {
   // アプリの応答だけを確認するため、セッションとDBを参照しない。
   app.get('/health', (req, res) => res.set('Cache-Control', 'no-store').json({ status: 'ok' }));
 
+  app.get('/', (req, res) => res.set('Cache-Control', 'no-store').redirect('/questions'));
+
   installAuth(app, pool, limiter);
   app.use(async (req,res,next) => {
     if (req.method === 'POST') {
@@ -64,9 +62,12 @@ function createApp(pool) {
     if (await limiter.enforce(req, res, scope, req.user.id, limit, 600)) next();
   };
 
-  app.get('/', (req, res) => res.redirect('/questions'));
-  app.get('/guide', (req, res) => res.render('guide', { title: 'この場所の使い方' }));
+  app.get('/guide', (req, res) => {
+    res.locals.currentPath = req.route.path;
+    res.render('guide', { title: 'この場所の使い方' });
+  });
   app.get('/notifications', limitReads, requireUser, async (req, res) => {
+    res.locals.currentPath = req.route.path;
     const filter = req.query.filter === 'unread' ? 'unread' : 'all';
     const page = pageNumber(req.query.page);
     const { rows } = await pool.query(`SELECT n.id,n.is_read,n.created_at,a.author_name,substring(a.content from 1 for 160) AS content,a.id AS answer_id,q.id AS question_id,q.title
@@ -96,9 +97,16 @@ function createApp(pool) {
   app.get('/questions', limitReads, async (req, res) => {
     const page = pageNumber(req.query.page);
     const keyword = text(req.query.q).slice(0, 150);
-    const category = text(req.query.category);
+    const requestedCategory = text(req.query.category);
+    const category = categories.includes(requestedCategory) ? requestedCategory : '';
     const status = ['unresolved', 'resolved'].includes(req.query.status) ? req.query.status : '';
     const sort = req.query.sort === 'answers' ? 'answers' : 'newest';
+    Object.assign(res.locals, {
+      currentPath: req.route.path,
+      navCategory: category,
+      navStatus: status,
+      navSort: sort
+    });
     const values = [];
     const where = [];
     if (keyword) {
@@ -106,7 +114,7 @@ function createApp(pool) {
       values.push(`%${keyword.replace(/[\\%_]/g, '\\$&')}%`);
       where.push(`(q.title ILIKE $${values.length} OR q.content ILIKE $${values.length})`);
     }
-    if (categories.includes(category)) { values.push(category); where.push(`q.category = $${values.length}`); }
+    if (category) { values.push(category); where.push(`q.category = $${values.length}`); }
     if (status) { values.push(status); where.push(`q.status = $${values.length}`); }
     // 並べ替え条件は固定SQLから選ぶ。リクエスト文字列はSQLへ連結しない。
     const order = sort === 'answers' ? 'answer_count DESC, q.created_at DESC, q.id DESC' : 'q.created_at DESC, q.id DESC';

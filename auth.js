@@ -128,7 +128,7 @@ function installAuth(app, pool, limiter) {
 }
 function requireUser(req, res, next) {
   if (req.user) return next();
-  if (req.method === 'GET') return res.redirect(303, '/login');
+  if (req.method === 'GET' || req.method === 'HEAD') return res.redirect(303, '/login');
   return res.status(401).render('error', { title: 'ログインが必要です', message: 'ログインしてから操作してください。' });
 }
 module.exports = { installAuth, requireUser, hashPassword, verifyPassword };
