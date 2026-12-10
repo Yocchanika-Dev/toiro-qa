@@ -1,6 +1,6 @@
 const express = require('express');
 const path = require('node:path');
-const { installAuth, requireUser } = require('./auth');
+const { isWriteMethod, installAuth, requireUser } = require('./auth');
 const { createRateLimiter, clientAddress } = require('./rate-limit');
 const { PAGE_SIZE, pageNumber, pagination } = require('./pagination');
 const categories = ['授業', '課外活動', 'その他'];
@@ -25,12 +25,17 @@ function createApp(pool) {
   app.use(express.urlencoded({ extended: false, limit: '64kb' }));
   app.use((req, res, next) => {
     req.body ||= {};
+    // HTMLフォームのPOSTを、指定された更新・削除ルートに振り分ける。
+    const method = req.body._method;
+    if (req.method === 'POST' && (method === 'PATCH' || method === 'DELETE')) {
+      req.method = method;
+    }
     res.locals.currentUser = null;
     res.locals.csrfToken = '';
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     // ブラウザから別サイト経由で送られた変更リクエストを拒否。
-    if (req.method === 'POST') {
+    if (isWriteMethod(req.method)) {
       const origin = req.get('origin');
       const expected = process.env.APP_ORIGIN || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : `${req.protocol}://${req.get('host')}`);
       if (req.get('sec-fetch-site') === 'cross-site' || origin !== expected) {
@@ -48,7 +53,7 @@ function createApp(pool) {
 
   installAuth(app, pool, limiter);
   app.use(async (req,res,next) => {
-    if (req.method === 'POST') {
+    if (isWriteMethod(req.method)) {
       if (!await limiter.enforce(req,res,'write-source',clientAddress(req),120,60)) return;
       if (req.user && !await limiter.enforce(req,res,'write-user',req.user.id,90,60)) return;
     }
@@ -190,7 +195,7 @@ function createApp(pool) {
     res.render('form', { title: '質問を編集', question, errors: [], editing: true });
   });
   // 解決状態は質問者本人だけが変更できる。新規質問の初期値はDBで未解決。
-  app.post('/questions/:id/status', requireUser, async (req, res) => {
+  app.patch('/questions/:id/status', requireUser, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
     if (question.user_id !== req.user.id) return forbidden(res);
@@ -220,7 +225,7 @@ function createApp(pool) {
     res.redirect(303, req.body.answer_id ? await answerLocation(question.id,req.body.answer_id) : answersPage(question.id,req.body.page));
   });
   // Update：URLのIDで対象を特定。投稿者名は元の値を保持する。
-  app.post('/questions/:id/edit', requireUser, async (req, res) => {
+  app.patch('/questions/:id', requireUser, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
     if (question.user_id !== req.user.id) return forbidden(res);
@@ -237,7 +242,7 @@ function createApp(pool) {
     res.render('delete', { title: '質問の削除', question });
   });
   // Delete：外部キーのON DELETE CASCADEで関連回答も同時に削除される。
-  app.post('/questions/:id/delete', requireUser, async (req, res) => {
+  app.delete('/questions/:id', requireUser, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
     if (question.user_id !== req.user.id) return forbidden(res);
@@ -288,7 +293,7 @@ function createApp(pool) {
     }
     res.redirect(303, await answerLocation(req.params.id,answer.id));
   });
-  app.post('/questions/:id/answers/:answerId/delete', requireUser, async (req, res) => {
+  app.delete('/questions/:id/answers/:answerId', requireUser, async (req, res) => {
     if (!validId(req.params.id) || !validId(req.params.answerId)) return missing(res);
     const answer = (await pool.query('SELECT user_id FROM answers WHERE id=$1 AND question_id=$2', [req.params.answerId, req.params.id])).rows[0];
     if (answer && answer.user_id !== req.user.id) return forbidden(res);

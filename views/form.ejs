@@ -1,7 +1,8 @@
 <%- include('partials/header') %>
 <a class="back" href="<%= editing ? '/questions/' + question.id : '/questions' %>">← <%= editing ? '質問に戻る' : '質問一覧' %></a>
 <section class="page-heading"><p class="eyebrow">ASK THE COMMUNITY</p><h1><%= title %></h1><p>どこで困っているか、試したことも添えると伝わりやすくなります。</p><p>投稿は公開されます。名前はニックネームを使い、個人情報は書かないでください。</p></section>
-<section class="panel narrow"><%- include('partials/errors') %><form class="stack" method="post" action="<%= editing ? '/questions/' + question.id + '/edit' : '/questions' %>">
+<section class="panel narrow"><%- include('partials/errors') %><form class="stack" method="post" action="<%= editing ? '/questions/' + question.id : '/questions' %>">
+<% if (editing) { %><input type="hidden" name="_method" value="PATCH"><% } %>
 <input type="hidden" name="_csrf" value="<%= csrfToken %>">
 <label>タイトル <span class="required">必須</span><input name="title" required maxlength="150" value="<%= question.title || '' %>" placeholder="質問をひとことで（150文字以内）"></label>
 <p class="subtle">投稿者：<%= currentUser.display_name %></p>

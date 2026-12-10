@@ -40,7 +40,7 @@ async function main() {
     const result = await fetch(origin + '/questions', { method: 'POST', redirect: 'manual', headers: { origin, cookie }, body: new URLSearchParams({ _csrf: csrf, title: marker, content: 'アプリ再起動後の保存確認', category: 'その他' }) });
     assert.equal(result.status, 303);
     const location = result.headers.get('location');
-    const changed = await fetch(origin + location + '/status', { method: 'POST', redirect: 'manual', headers: { origin, cookie }, body: new URLSearchParams({ _csrf: csrf, status: 'resolved' }) });
+    const changed = await fetch(origin + location + '/status', { method: 'POST', redirect: 'manual', headers: { origin, cookie }, body: new URLSearchParams({ _csrf: csrf, _method: 'PATCH', status: 'resolved' }) });
     assert.equal(changed.status, 303);
     const answered = await fetch(origin + location + '/answers', { method: 'POST', redirect: 'manual', headers: { origin, cookie }, body: new URLSearchParams({ _csrf: csrf, content: 'ベストアンサー保持の確認' }) });
     assert.equal(answered.status, 303);

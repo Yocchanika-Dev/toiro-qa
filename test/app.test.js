@@ -75,7 +75,9 @@ test('質問・回答・検索・削除連動とエラー処理', async t => {
   assert.match(html, /&lt;script&gt;/);
   assert.doesNotMatch(html, /<script>alert/);
   response = await get(url + '/edit'); assert.equal(response.status, 200);
-  response = await post(url + '/edit', { title: 'DBの質問', content: '更新内容', category: 'その他' });
+  assert.match(await response.text(), /name="_method" value="PATCH"/);
+  assert.equal((await post(url, { _method: 'PATCH', _csrf: 'invalid' })).status, 403);
+  response = await post(url, { _method: 'PATCH', title: 'DBの質問', content: '更新内容', category: 'その他' });
   assert.equal(response.status, 303);
   assert.equal((await pool.query('SELECT * FROM questions')).rows[0].title, 'DBの質問');
   for (const content of ['回答その1', '回答その2']) {
@@ -93,15 +95,15 @@ test('質問・回答・検索・削除連動とエラー処理', async t => {
   assert.deepEqual(listedIds(await (await get('/questions?sort=answers')).text()), [otherId, Number(url.split('/').pop())]);
   await pool.query('DELETE FROM answers WHERE question_id=$1', [otherId]);
   assert.deepEqual(listedIds(await (await get('/questions?sort=invalid')).text()), [otherId, Number(url.split('/').pop())]);
-  assert.equal((await post(url + '/status', { status: 'resolved' })).status, 303);
+  assert.equal((await post(url + '/status', { _method: 'PATCH', status: 'resolved' })).status, 303);
   assert.equal((await pool.query('SELECT status FROM questions WHERE id=$1', [url.split('/').pop()])).rows[0].status, 'resolved');
   assert.match(await (await get(url)).text(), /未解決に戻す/);
   assert.deepEqual(listedIds(await (await get('/questions?status=resolved&sort=answers')).text()), [Number(url.split('/').pop())]);
   assert.deepEqual(listedIds(await (await get('/questions?status=unresolved')).text()), [otherId]);
   assert.deepEqual(listedIds(await (await get('/questions?q=DB&category=' + encodeURIComponent('その他') + '&status=resolved&sort=answers')).text()), [Number(url.split('/').pop())]);
-  assert.equal((await post(url + '/status', { status: 'unresolved' })).status, 303);
+  assert.equal((await post(url + '/status', { _method: 'PATCH', status: 'unresolved' })).status, 303);
   assert.match(await (await get(url)).text(), /解決済みにする/);
-  assert.equal((await post(url + '/status', { status: 'invalid' })).status, 422);
+  assert.equal((await post(url + '/status', { _method: 'PATCH', status: 'invalid' })).status, 422);
   assert.equal((await pool.query('SELECT status FROM questions WHERE id=$1', [url.split('/').pop()])).rows[0].status, 'unresolved');
   response = await get(other); assert.doesNotMatch(await response.text(), /回答その1/);
   response = await get('/questions?q=DB&category=' + encodeURIComponent('その他'));
@@ -178,28 +180,32 @@ test('質問・回答・検索・削除連動とエラー処理', async t => {
   assert.doesNotMatch(strangerPage, /ベストアンサーに選ぶ|ベストアンサーを解除/);
   assert.equal((await post(url + '/best-answer', { answer_id: answers[1].id })).status, 403);
   assert.equal((await post(url + '/best-answer', { answer_id: '' })).status, 403);
-  assert.equal((await post(url + '/status', { status: 'resolved' })).status, 403);
+  assert.equal((await post(url + '/status', { _method: 'PATCH', status: 'resolved' })).status, 403);
   assert.equal((await pool.query('SELECT status FROM questions WHERE id=$1', [url.split('/').pop()])).rows[0].status, 'unresolved');
   for (const suffix of ['/edit', '/delete']) {
     assert.equal((await get(url + suffix)).status, 403);
-    assert.equal((await post(url + suffix, { title: '不正な変更', content: '内容', category: '授業', user_id: user.id })).status, 403);
   }
-  assert.equal((await post(url + '/answers/' + answers[0].id + '/delete', {})).status, 403);
+  assert.equal((await post(url, { _method: 'PATCH', title: '不正な変更', content: '内容', category: '授業', user_id: user.id })).status, 403);
+  assert.equal((await post(url, { _method: 'DELETE' })).status, 403);
+  assert.equal((await post(url + '/answers/' + answers[0].id, { _method: 'DELETE' })).status, 403);
   assert.equal((await pool.query('SELECT * FROM answers')).rows.length, 2);
   assert.equal((await post('/questions', { title: 'CSRF', _csrf: 'invalid' })).status, 403);
   cookie = accountA.cookie; csrf = accountA.csrf;
-  response = await post(other + '/answers/' + answers[0].id + '/delete', {});
+  response = await post(other + '/answers/' + answers[0].id, { _method: 'DELETE' });
   assert.equal(response.status, 404);
   assert.equal((await pool.query('SELECT * FROM answers')).rows.length, 2);
-  response = await post(url + '/answers/' + answers[0].id + '/delete', {});
+  response = await post(url + '/answers/' + answers[0].id, { _method: 'DELETE' });
   assert.equal(response.status, 303);
   assert.equal(await countLikes(answers[0].id), 0);
   assert.equal((await post(likePath, { action: 'add' })).status, 404);
   assert.equal((await post(url + '/answers/' + answers[1].id + '/like', { action: 'add' })).status, 303);
   assert.equal((await pool.query('SELECT * FROM best_answers')).rows.length, 0);
   assert.equal((await post(url + '/best-answer', { answer_id: answers[1].id })).status, 303);
-  response = await get(url + '/delete'); assert.match(await response.text(), /この操作は取り消せません/);
-  response = await post(url + '/delete', {}); assert.equal(response.status, 303);
+  response = await get(url + '/delete');
+  const deletePage = await response.text();
+  assert.match(deletePage, /この操作は取り消せません/);
+  assert.match(deletePage, /name="_method" value="DELETE"/);
+  response = await post(url, { _method: 'DELETE' }); assert.equal(response.status, 303);
   assert.equal((await pool.query('SELECT * FROM answers')).rows.length, 0);
   assert.equal((await pool.query('SELECT * FROM answer_likes')).rows.length, 0);
   assert.equal((await pool.query('SELECT * FROM best_answers')).rows.length, 0);
@@ -267,7 +273,7 @@ test('質問・回答・検索・削除連動とエラー処理', async t => {
   for (const target of [url, '/questions/abc', '/questions/999999999999999999999', '/missing']) {
     assert.equal((await get(target)).status, 404);
   }
-  response = await post(other + '/delete', {}, { origin: 'https://example.com' }); assert.equal(response.status, 403);
+  response = await post(other, { _method: 'DELETE' }, { origin: 'https://example.com' }); assert.equal(response.status, 403);
   assert.equal((await get(other)).status, 200);
   // ログアウト後は盗まれた古いCookieを再送しても利用できない。
   assert.equal((await post('/logout', {})).status, 303);
@@ -288,7 +294,7 @@ test('質問・回答・検索・削除連動とエラー処理', async t => {
   // 既存の匿名投稿は本人を推測して紐付けない。
   cookie = accountB.cookie; csrf = accountB.csrf;
   const legacy = (await pool.query("INSERT INTO questions(title,content,author_name,category) VALUES ('旧投稿','旧内容','旧ニックネーム','その他') RETURNING id")).rows[0];
-  assert.equal((await post('/questions/' + legacy.id + '/delete', {})).status, 403);
+  assert.equal((await post('/questions/' + legacy.id, { _method: 'DELETE' })).status, 403);
   assert.equal((await post('/account/delete', { confirm: 'delete', password: 'incorrect' })).status, 422);
   assert.equal((await post('/account/delete', { confirm: 'delete', password: 'Other-password-456!' })).status, 303);
   assert.equal((await post('/questions', { title: '削除済みユーザー' })).status, 401);

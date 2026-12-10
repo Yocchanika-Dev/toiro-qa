@@ -48,9 +48,9 @@ async function main() {
     await register('回答検証用');
     assert.ok(!(await (await get(first)).text()).includes('編集する'));
     assert.equal((await get(first + '/edit')).status, 403);
-    assert.equal((await post(first + '/edit', { title: '権限外の編集', content: '内容', category: 'その他' })).status, 403);
-    assert.equal((await post(first + '/delete', {})).status, 403);
-    assert.equal((await post(first + '/status', { status: 'resolved' })).status, 403);
+    assert.equal((await post(first, { _method: 'PATCH', title: '権限外の編集', content: '内容', category: 'その他' })).status, 403);
+    assert.equal((await post(first, { _method: 'DELETE' })).status, 403);
+    assert.equal((await post(first + '/status', { _method: 'PATCH', status: 'resolved' })).status, 403);
     assert.equal((await post(created[1] + '/answers', { content: 'ここを見直すと解決できそうです。確認してみてください。' })).status, 303);
     const questionBResponse = await post('/questions', { title: '通知検証専用の質問', content: '宛先分離の確認', category: 'その他' });
     assert.equal(questionBResponse.status, 303);
@@ -80,15 +80,15 @@ async function main() {
     assert.equal((await post('/notifications/' + noticeA + '/read', { state: 'unread' })).status, 303);
     assert.equal((await post('/notifications/read-all', { _csrf: 'invalid' })).status, 403);
     if (process.env.LIVE_SCREENSHOT === 'notifications') {
-      assert.equal((await post(created[1] + '/edit', { title: 'Expressのルーティングについて', content: '動作確認用の質問', category: 'その他' })).status, 303);
+      assert.equal((await post(created[1], { _method: 'PATCH', title: 'Expressのルーティングについて', content: '動作確認用の質問', category: 'その他' })).status, 303);
       await fs.mkdir(path.dirname(notificationProof), { recursive: true });
       await fs.writeFile(notificationProof, JSON.stringify({ login_id: accountA.login_id, password: accountA.password }), { mode: 0o600 });
       await fs.chmod(notificationProof, 0o600);
       console.log('通知画面の確認を準備しました。');
       await delay(45000);
-      assert.equal((await post(created[1] + '/edit', { title: marker + 'B', content: '公開環境の一時検証データ', category: 'その他' })).status, 303);
+      assert.equal((await post(created[1], { _method: 'PATCH', title: marker + 'B', content: '公開環境の一時検証データ', category: 'その他' })).status, 303);
     }
-    let response = await post(first + '/edit', { title: marker + '更新済み', content: '<script>test</script> 検証内容', category: '授業' });
+    let response = await post(first, { _method: 'PATCH', title: marker + '更新済み', content: '<script>test</script> 検証内容', category: '授業' });
     assert.equal(response.status, 303);
     let html = await (await get(first)).text();
     assert.ok(html.includes(marker + '更新済み'));
@@ -123,10 +123,10 @@ async function main() {
     assert.equal((selectedPage.match(/class="panel answer best-answer"/g) || []).length, 1);
     assert.ok(selectedPage.includes('質問者が選んだ回答'));
     if (process.env.LIVE_SCREENSHOT === '1') {
-      assert.equal((await post(first + '/edit', { title: '役立った回答をベストアンサーに選ぶには？', content: '質問者は回答を1つ選べます。選び直しや解除もできます。', category: '授業' })).status, 303);
+      assert.equal((await post(first, { _method: 'PATCH', title: '役立った回答をベストアンサーに選ぶには？', content: '質問者は回答を1つ選べます。選び直しや解除もできます。', category: '授業' })).status, 303);
       console.log('画面確認URL: ' + origin + first + '#answers');
       await delay(30000);
-      assert.equal((await post(first + '/edit', { title: marker + '更新済み', content: '<script>test</script> 検証内容', category: '授業' })).status, 303);
+      assert.equal((await post(first, { _method: 'PATCH', title: marker + '更新済み', content: '<script>test</script> 検証内容', category: '授業' })).status, 303);
     }
     assert.equal((await post(first + '/best-answer', { answer_id: answerIds[1] })).status, 303);
     assert.equal(((await (await get(first)).text()).match(/class="panel answer best-answer"/g) || []).length, 1);
@@ -144,13 +144,13 @@ async function main() {
     const firstId = Number(first.split('/').pop());
     const secondId = Number(created[1].split('/').pop());
     assert.deepEqual(listedIds(await (await get('/questions?q=' + encodeURIComponent(marker) + '&sort=answers')).text()), [firstId, secondId]);
-    assert.equal((await post(first + '/status', { status: 'resolved' })).status, 303);
+    assert.equal((await post(first + '/status', { _method: 'PATCH', status: 'resolved' })).status, 303);
     assert.ok((await (await get(first)).text()).includes('未解決に戻す'));
     assert.deepEqual(listedIds(await (await get('/questions?q=' + encodeURIComponent(marker) + '&status=resolved&category=' + encodeURIComponent('授業') + '&sort=answers')).text()), [firstId]);
     assert.deepEqual(listedIds(await (await get('/questions?q=' + encodeURIComponent(marker) + '&status=unresolved')).text()), [secondId]);
-    assert.equal((await post(first + '/status', { status: 'unresolved' })).status, 303);
+    assert.equal((await post(first + '/status', { _method: 'PATCH', status: 'unresolved' })).status, 303);
     assert.ok((await (await get(first)).text()).includes('解決済みにする'));
-    assert.equal((await post(first + '/status', { status: 'invalid' })).status, 422);
+    assert.equal((await post(first + '/status', { _method: 'PATCH', status: 'invalid' })).status, 422);
     html = await (await get(first)).text();
     assert.ok(html.includes('検証用回答1') && html.includes('検証用回答2'));
     assert.ok(!(await (await get(created[1])).text()).includes('検証用回答1'));
@@ -158,10 +158,10 @@ async function main() {
     html = await response.text();
     assert.ok(html.includes(marker + '更新済み') && !html.includes(marker + 'B'));
     assert.ok((await (await get('/questions?q=' + encodeURIComponent(randomUUID()))).text()).includes('条件に合う質問が見つかりませんでした'));
-    const answerPath = html => html.match(/action="(\/questions\/\d+\/answers\/\d+\/delete)"/)?.[1];
+    const answerPath = html => html.match(/action="(\/questions\/\d+\/answers\/\d+)"/)?.[1];
     const answer = answerPath(await (await get(first)).text());
     assert.ok(answer);
-    assert.equal((await post(answer, {})).status, 303);
+    assert.equal((await post(answer, { _method: 'DELETE' })).status, 303);
     assert.equal((await post(likePath, { action: 'add' })).status, 404);
     assert.ok(!(await (await get(first)).text()).includes('検証用回答1'));
     assert.equal(((await (await get(first)).text()).match(/class="panel answer best-answer"/g) || []).length, 0);
@@ -170,12 +170,12 @@ async function main() {
     assert.equal((await post(first + '/best-answer', { answer_id: answerIds[1] })).status, 303);
     cookie = accounts[1].cookie; csrf = accounts[1].csrf;
     assert.ok(!(await (await get(first)).text()).includes('この回答を削除'));
-    assert.equal((await post(remainingAnswer, {})).status, 403);
+    assert.equal((await post(remainingAnswer, { _method: 'DELETE' })).status, 403);
     cookie = accountA.cookie; csrf = accountA.csrf;
     assert.equal((await post('/questions', { title: '', content: '', author_name: '', category: '不正' })).status, 422);
-    assert.equal((await post(first + '/delete', {}, { origin: 'https://example.com' })).status, 403);
+    assert.equal((await post(first, { _method: 'DELETE' }, { origin: 'https://example.com' })).status, 403);
     assert.equal((await get('/questions/not-an-id')).status, 404);
-    assert.equal((await post(first + '/edit', { _csrf: 'invalid' })).status, 403);
+    assert.equal((await post(first, { _method: 'PATCH', _csrf: 'invalid' })).status, 403);
     const old = { cookie, csrf };
     assert.equal((await post('/logout', {})).status, 303);
     assert.equal((await post('/questions', {})).status, 401);
@@ -188,14 +188,14 @@ async function main() {
     assert.equal((await post('/questions', { _csrf: old.csrf }, { cookie: old.cookie })).status, 401);
     assert.ok((await (await get('/notifications')).text()).includes(`data-notification-id="${noticeA}" data-read="false"`));
     console.log('公開環境：通知の作成・ログイン後の表示・既読/未読・一括既読・宛先分離・CSRF拒否と、既存機能を確認。');
-    assert.equal((await post(first + '/delete', {})).status, 303);
+    assert.equal((await post(first, { _method: 'DELETE' })).status, 303);
     assert.equal((await get(first)).status, 404);
-    assert.equal((await post(remainingAnswer, {})).status, 404);
+    assert.equal((await post(remainingAnswer, { _method: 'DELETE' })).status, 404);
   } finally {
     await fs.rm(notificationProof, { force: true });
     if (accounts[0]) { cookie = accounts[0].cookie; csrf = accounts[0].csrf; }
     for (const url of created) {
-      const response = await post(url + '/delete', {});
+      const response = await post(url, { _method: 'DELETE' });
       assert.ok([303, 404].includes(response.status));
       assert.equal((await get(url)).status, 404);
     }
