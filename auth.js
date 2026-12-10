@@ -23,6 +23,8 @@ async function verifyPassword(password, stored) {
   const key = await scrypt(password, salt, 64, options);
   return crypto.timingSafeEqual(key, Buffer.from(encoded, 'hex'));
 }
+const isWriteMethod = method => ['POST', 'PATCH', 'DELETE'].includes(method);
+
 function installAuth(app, pool, limiter) {
   // 生のSession IDはCookieだけに置き、DBにはそのハッシュを保存する。
   app.use(async (req, res, next) => {
@@ -39,7 +41,7 @@ function installAuth(app, pool, limiter) {
       }
       else res.clearCookie(cookieName(), cookieOptions());
     }
-    if (req.method === 'POST' && req.user && req.body._csrf !== res.locals.csrfToken) {
+    if (isWriteMethod(req.method) && req.user && req.body._csrf !== res.locals.csrfToken) {
       return res.status(403).render('error', { title: '送信できません', message: 'ページを再読み込みして、もう一度送信してください。' });
     }
     next();
@@ -131,4 +133,4 @@ function requireUser(req, res, next) {
   if (req.method === 'GET' || req.method === 'HEAD') return res.redirect(303, '/login');
   return res.status(401).render('error', { title: 'ログインが必要です', message: 'ログインしてから操作してください。' });
 }
-module.exports = { installAuth, requireUser, hashPassword, verifyPassword };
+module.exports = { isWriteMethod, installAuth, requireUser, hashPassword, verifyPassword };
