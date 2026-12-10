@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const { newDb, DataType } = require('pg-mem');
 const { createApp } = require('../app');
 const { hashPassword } = require('../auth');
-const { clientAddress, keyFor } = require('../rate-limit');
+const { clientAddress, createLocalStore, createRedisStore, keyFor } = require('../rate-limit');
 const { databaseUrl } = require('../db/pool');
 
 test('共有頻度制限・ロック妨害防止・ページ分割・Preview分離', async t => {
@@ -24,9 +24,16 @@ test('共有頻度制限・ロック妨害防止・ページ分割・Preview分�
     db.public.none(fs.readFileSync('db/schema.sql','utf8'));
     const {Pool}=db.adapters.createPg();pool=new Pool();t.after(()=>pool.end());
   }
+  let now = Date.now();
+  const store = createLocalStore(() => now);
+  let postgresCalls = 0;
+  const observedPool = {
+    query(...args) { postgresCalls++; return pool.query(...args); },
+    connect(...args) { postgresCalls++; return pool.connect(...args); }
+  };
   const servers=[];
   for(let i=0;i<2;i++) {
-    const server=createApp(pool).listen(0,'127.0.0.1');
+    const server=createApp(observedPool, store).listen(0,'127.0.0.1');
     await new Promise(r=>server.once('listening',r));servers.push(server);
   }
   t.after(async()=>{for(const server of servers)await new Promise(r=>server.close(r));});
@@ -39,18 +46,22 @@ test('共有頻度制限・ロック妨害防止・ページ分割・Preview分�
   const get=route=>fetch(base+route,{headers:{cookie},redirect:'manual'});
   // Two app instances share the counter, and untrusted forwarded headers cannot reset it.
   for(let i=0;i<10;i++)assert.equal((await post('/register',{},i%2?second:base)).status,422);
+  const beforeRegisterRejection = postgresCalls;
   const limited=await post('/register',{},second,{'x-forwarded-for':'198.51.100.90','x-vercel-forwarded-for':'198.51.100.91'});
   assert.equal(limited.status,429);assert.ok(Number(limited.headers.get('retry-after'))>0);
+  assert.equal(postgresCalls - beforeRegisterRejection, 0);
   assert.equal(Number((await pool.query('SELECT count(*) AS n FROM users')).rows[0].n),0);
-  await pool.query('UPDATE auth_attempts SET expires_at=$1',[new Date(0)]);
+  now += 61_000;
   assert.equal((await post('/register')).status,422);
   const concurrent=await Promise.all(Array.from({length:12},(_,i)=>post('/register',{},i%2?second:base)));
   assert.equal(concurrent.filter(r=>r.status===422).length,9);
   assert.equal(concurrent.filter(r=>r.status===429).length,3);
   // A different sender's failures must not prevent a valid password from logging in.
   const user=(await pool.query('INSERT INTO users(login_id,display_name,password_hash) VALUES($1,$2,$3) RETURNING id',['security_user','検証用',await hashPassword('Security-test-password-2026!')])).rows[0];
-  await pool.query('INSERT INTO auth_attempts(key_hash,attempts,expires_at) VALUES($1,11,$2)',[keyFor('account-failure','security_user'),new Date(Date.now()+900000)]);
-  await pool.query('INSERT INTO auth_attempts(key_hash,attempts,expires_at) VALUES($1,11,$2)',[keyFor('login-pair',['198.51.100.1','security_user']),new Date(Date.now()+900000)]);
+  for (let attempt = 0; attempt < 11; attempt++) {
+    await store.consume(keyFor('account-failure', 'security_user'), 10, 900);
+    await store.consume(keyFor('login-pair', ['198.51.100.1', 'security_user']), 10, 900);
+  }
   const login=await post('/login',{login_id:'security_user',password:'Security-test-password-2026!'});
   assert.equal(login.status,303);
   cookie=login.headers.get('set-cookie').split(';')[0];
@@ -88,8 +99,33 @@ test('共有頻度制限・ロック妨害防止・ページ分割・Preview分�
   assert.equal(Number((await pool.query("SELECT count(*) AS n FROM questions WHERE title='制限される質問'")).rows[0].n),0);
   // Matched route variants share the same counters.
   assert.equal((await post('/Questions/', {title:'頻度検証',content:'内容',category:'授業'})).status,429);
-  await pool.query('UPDATE auth_attempts SET attempts=180 WHERE key_hash=$1',[keyFor('read-source','127.0.0.1')]);
-  assert.equal((await fetch(base+'/questions',{method:'HEAD'})).status,429);
+  // A second account on the same IP can still use all normal CRUD operations.
+  now += 61_000;
+  const other = await post('/register', {
+    login_id: 'shared_ip_user', display_name: '共有IP',
+    password: 'Shared-IP-test-password!', password_confirm: 'Shared-IP-test-password!'
+  });
+  assert.equal(other.status, 303);
+  cookie = other.headers.get('set-cookie').split(';')[0];
+  csrf = (await (await get('/questions')).text()).match(/name="_csrf" value="([a-f0-9]+)"/)[1];
+  const created = await post('/questions', {title:'共有IPの質問',content:'内容',category:'授業'}, second);
+  assert.equal(created.status, 303);
+  const route = created.headers.get('location');
+  assert.match(await (await get(route)).text(), /共有IPの質問/);
+  assert.equal((await post(route, {_method:'PATCH',title:'編集済み',content:'内容',category:'授業'})).status, 303);
+  assert.match(await (await get(route)).text(), /編集済み/);
+  assert.equal((await post(route, {_method:'DELETE'}, second)).status, 303);
+  assert.equal((await get(route)).status, 404);
+
+  for (let i = 0; i < 180; i++) await store.consume(keyFor('read-source', '127.0.0.1'), 180, 60);
+  for (let i = 0; i < 120; i++) await store.consume(keyFor('write-source', '127.0.0.1'), 120, 60);
+  for (let i = 0; i < 10; i++) await store.consume(keyFor('login-pair', ['127.0.0.1', 'shared_ip_user']), 10, 900);
+  const beforeReadWriteRejections = postgresCalls;
+  assert.equal((await post('/login', { login_id: 'shared_ip_user' })).status,429);
+  assert.equal((await fetch(base+'/questions',{method:'HEAD', headers:{cookie}})).status,429);
+  assert.equal((await post(route, {_method:'PATCH'}, second)).status,429);
+  assert.equal((await post(route, {_method:'DELETE'}, second)).status,429);
+  assert.equal(postgresCalls - beforeReadWriteRejections, 0);
   const previousVercel=process.env.VERCEL;
   try{
     delete process.env.VERCEL;
@@ -101,4 +137,25 @@ test('共有頻度制限・ロック妨害防止・ページ分割・Preview分�
   assert.throws(()=>databaseUrl({VERCEL_ENV:'preview',DATABASE_URL:'production-only'}),/PREVIEW_DATABASE_URL/);
   assert.equal(databaseUrl({VERCEL_ENV:'preview',DATABASE_URL:'production-only',PREVIEW_DATABASE_URL:'isolated-preview'}),'isolated-preview');
   assert.equal(databaseUrl({VERCEL_ENV:'production',DATABASE_URL:'production-only'}),'production-only');
+});
+
+test('Redis RESTへのコマンドと障害時の拒否', async () => {
+  const calls = [];
+  const env = {
+    VERCEL_ENV: 'preview',
+    UPSTASH_REDIS_REST_URL: 'https://redis.example.test',
+    UPSTASH_REDIS_REST_TOKEN: 'test-token'
+  };
+  const store = createRedisStore(env, async (_url, options) => {
+    const command = JSON.parse(options.body);
+    calls.push(command);
+    assert.equal(options.headers.Authorization, 'Bearer test-token');
+    return Response.json({ result: command[0] === 'EVAL' ? [2, 1500] : 1 });
+  });
+  assert.deepEqual(await store.consume('bucket', 1, 60), [2, 1500]);
+  assert.deepEqual(calls[0].slice(2), [1, 'webbit:rate-limit:preview:bucket', 1, 60]);
+  await store.clear('bucket');
+  assert.deepEqual(calls[1], ['DEL', 'webbit:rate-limit:preview:bucket']);
+  const unavailable = createRedisStore(env, async () => Response.json({ result: null }));
+  await assert.rejects(unavailable.consume('bucket', 1, 60), { status: 503 });
 });
