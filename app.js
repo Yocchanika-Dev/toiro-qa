@@ -1,15 +1,15 @@
 const express = require('express');
 const path = require('node:path');
-const { isWriteMethod, installAuth, requireUser } = require('./auth');
-const { createRateLimiter, clientAddress } = require('./rate-limit');
+const { isWriteMethod, installAuth, requireUser, loginIdFrom } = require('./auth');
+const { createRateLimiter, createRedisStore, createLocalStore, clientAddress } = require('./rate-limit');
 const { PAGE_SIZE, pageNumber, pagination } = require('./pagination');
 const categories = ['授業', '課外活動', 'その他'];
 const validId = value => /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) <= 2147483647;
 const text = value => typeof value === 'string' ? value.trim() : '';
 
-function createApp(pool) {
+function createApp(pool, store = process.env.VERCEL || process.env.NODE_ENV === 'production' || (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL) ? createRedisStore() : createLocalStore()) {
   const app = express();
-  const limiter = createRateLimiter(pool);
+  const limiter = createRateLimiter(store);
   app.disable('x-powered-by');
   app.locals.currentUser = null;
   app.locals.csrfToken = '';
@@ -32,6 +32,7 @@ function createApp(pool) {
     }
     res.locals.currentUser = null;
     res.locals.csrfToken = '';
+    res.set('Cache-Control', 'no-store');
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     // ブラウザから別サイト経由で送られた変更リクエストを拒否。
@@ -51,18 +52,25 @@ function createApp(pool) {
 
   app.get('/', (req, res) => res.set('Cache-Control', 'no-store').redirect('/questions'));
 
+  const limitSource = (scope, limit, seconds = 60) => async (req, res, next) => {
+    if (await limiter.enforce(req, res, scope, clientAddress(req), limit, seconds)) next();
+  };
+  const limitReads = limitSource('read-source', 180);
+  app.use((req, res, next) => req.method === 'GET' || req.method === 'HEAD' ? limitReads(req, res, next) : next());
+  app.post('/register', limitSource('register-source', 10), limitSource('register-hour', 60, 3600));
+  app.post('/login', limitSource('login-source', 60), async (req, res, next) => {
+    if (await limiter.enforce(req, res, 'login-pair', [clientAddress(req), loginIdFrom(req)], 10, 900)) next();
+  });
+  const limitWrites = limitSource('write-source', 120);
+  app.use((req, res, next) => isWriteMethod(req.method) ? limitWrites(req, res, next) : next());
+
   installAuth(app, pool, limiter);
-  app.use(async (req,res,next) => {
-    if (isWriteMethod(req.method)) {
-      if (!await limiter.enforce(req,res,'write-source',clientAddress(req),120,60)) return;
-      if (req.user && !await limiter.enforce(req,res,'write-user',req.user.id,90,60)) return;
-    }
+  app.use(async (req, res, next) => {
+    if (isWriteMethod(req.method) && req.user &&
+      !await limiter.enforce(req, res, 'write-user', req.user.id, 90, 60)) return;
     next();
   });
 
-  const limitReads = async (req, res, next) => {
-    if (await limiter.enforce(req, res, 'read-source', clientAddress(req), 180, 60)) next();
-  };
   const limitPosts = (scope, limit) => async (req, res, next) => {
     if (await limiter.enforce(req, res, scope, req.user.id, limit, 600)) next();
   };
@@ -71,7 +79,7 @@ function createApp(pool) {
     res.locals.currentPath = req.route.path;
     res.render('guide', { title: 'この場所の使い方' });
   });
-  app.get('/notifications', limitReads, requireUser, async (req, res) => {
+  app.get('/notifications', requireUser, async (req, res) => {
     res.locals.currentPath = req.route.path;
     const filter = req.query.filter === 'unread' ? 'unread' : 'all';
     const page = pageNumber(req.query.page);
@@ -99,7 +107,7 @@ function createApp(pool) {
     await pool.query('UPDATE notifications SET is_read=TRUE WHERE id=$1 AND recipient_id=$2', [req.params.id, req.user.id]);
     res.redirect(303, await answerLocation(notice.question_id,notice.answer_id));
   });
-  app.get('/questions', limitReads, async (req, res) => {
+  app.get('/questions', async (req, res) => {
     const page = pageNumber(req.query.page);
     const keyword = text(req.query.q).slice(0, 150);
     const requestedCategory = text(req.query.category);
@@ -180,7 +188,7 @@ function createApp(pool) {
     const { rows } = await pool.query('INSERT INTO questions (title, content, author_name, category, user_id) VALUES ($1,$2,$3,$4,$5) RETURNING id', [data.title, data.content, data.author_name, data.category, req.user.id]);
     res.redirect(303, `/questions/${rows[0].id}`);
   });
-  app.get('/questions/:id', limitReads, async (req, res) => {
+  app.get('/questions/:id', async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
     const page = pageNumber(req.query.page);
@@ -305,8 +313,8 @@ function createApp(pool) {
   app.use((error, req, res, next) => {
     if (res.headersSent) return next(error);
     console.error('Request failed:', error.code || error.name);
-    const status = error.status >= 400 && error.status < 500 ? error.status : 500;
-    res.status(status).render('error', { title: '処理できませんでした', message: status === 500 ? '時間をおいて再度お試しください。' : '送信内容を確認してください。' });
+    const status = error.status === 503 ? 503 : error.status >= 400 && error.status < 500 ? error.status : 500;
+    res.status(status).render('error', { title: '処理できませんでした', message: status >= 500 ? '時間をおいて再度お試しください。' : '送信内容を確認してください。' });
   });
   return app;
 }

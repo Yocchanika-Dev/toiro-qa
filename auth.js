@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
 const scrypt = promisify(crypto.scrypt);
-const { clientAddress, keyFor } = require('./rate-limit');
+const { clientAddress } = require('./rate-limit');
 const options = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const cookieName = () => process.env.VERCEL || process.env.NODE_ENV === 'production' ? '__Host-toiro_session' : 'toiro_session';
@@ -25,10 +25,11 @@ async function verifyPassword(password, stored) {
 }
 const isWriteMethod = method => ['POST', 'PATCH', 'DELETE'].includes(method);
 
+const loginIdFrom = req => typeof req.body.login_id === 'string' ? req.body.login_id.trim().toLowerCase().slice(0, 32) : '';
+
 function installAuth(app, pool, limiter) {
   // 生のSession IDはCookieだけに置き、DBにはそのハッシュを保存する。
   app.use(async (req, res, next) => {
-    res.set('Cache-Control', 'no-store');
     res.locals.currentUser = null;
     res.locals.csrfToken = '';
     res.locals.unreadCount = 0;
@@ -37,7 +38,7 @@ function installAuth(app, pool, limiter) {
       const { rows } = await pool.query('SELECT u.id, u.display_name FROM user_sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at > CURRENT_TIMESTAMP::timestamptz', [digest(token)]);
       if (rows[0]) {
         req.user = rows[0]; res.locals.currentUser = req.user; res.locals.csrfToken = digest('csrf:' + token);
-        res.locals.unreadCount = Number((await pool.query('SELECT count(*) AS unread_count FROM notifications WHERE recipient_id=$1 AND is_read=FALSE', [req.user.id])).rows[0].unread_count);
+        if (req.method === 'GET' || req.method === 'HEAD') res.locals.unreadCount = Number((await pool.query('SELECT count(*) AS unread_count FROM notifications WHERE recipient_id=$1 AND is_read=FALSE', [req.user.id])).rows[0].unread_count);
       }
       else res.clearCookie(cookieName(), cookieOptions());
     }
@@ -59,8 +60,6 @@ function installAuth(app, pool, limiter) {
   app.get('/register', (req, res) => req.user ? res.redirect('/questions') : authPage(res, 'register'));
   app.get('/login', (req, res) => req.user ? res.redirect('/questions') : authPage(res, 'login'));
   app.post('/register', async (req, res) => {
-    if (!await limiter.enforce(req,res,'register-source',clientAddress(req),10,60)) return;
-    if (!await limiter.enforce(req,res,'register-hour',clientAddress(req),60,3600)) return;
     const loginId = typeof req.body.login_id === 'string' ? req.body.login_id.trim().toLowerCase() : '';
     const nickname = typeof req.body.display_name === 'string' ? req.body.display_name.trim() : '';
     const password = req.body.password;
@@ -84,11 +83,9 @@ function installAuth(app, pool, limiter) {
   });
   let dummyHash;
   app.post('/login', async (req, res) => {
-    const loginId = typeof req.body.login_id === 'string' ? req.body.login_id.trim().toLowerCase().slice(0, 32) : '';
+    const loginId = loginIdFrom(req);
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     const source = clientAddress(req);
-    if (!await limiter.enforce(req,res,'login-source',source,60,60)) return;
-    if (!await limiter.enforce(req,res,'login-pair',[source,loginId],10,900)) return;
     const user = (await pool.query('SELECT id,password_hash FROM users WHERE login_id=$1', [loginId])).rows[0];
     if (!dummyHash) dummyHash = hashPassword(crypto.randomBytes(32).toString('hex'));
     const valid = await verifyPassword(password, user?.password_hash || await dummyHash);
@@ -110,8 +107,8 @@ function installAuth(app, pool, limiter) {
   app.get('/account', requireUser, (req, res) => res.render('account', { title: 'アカウント', errors: [] }));
   app.post('/account/delete', requireUser, async (req, res) => {
     if (!await limiter.enforce(req,res,'delete-account',req.user.id,10,900)) return;
-    const user = (await pool.query('SELECT password_hash,login_id FROM users WHERE id=$1', [req.user.id])).rows[0];
-    if (req.body.confirm !== 'delete' || !await verifyPassword(req.body.password, user.password_hash)) {
+    const user = (await pool.query('SELECT password_hash FROM users WHERE id=$1', [req.user.id])).rows[0];
+    if (!user || req.body.confirm !== 'delete' || !await verifyPassword(req.body.password, user.password_hash)) {
       return res.status(422).render('account', { title: 'アカウント', errors: ['確認欄と現在のパスワードを確認してください。'] });
     }
     const client = await pool.connect();
@@ -120,7 +117,6 @@ function installAuth(app, pool, limiter) {
       await client.query('DELETE FROM questions WHERE user_id=$1', [req.user.id]);
       await client.query('DELETE FROM answers WHERE user_id=$1', [req.user.id]);
       await client.query('DELETE FROM users WHERE id=$1', [req.user.id]);
-      await client.query('DELETE FROM auth_attempts WHERE key_hash=$1', [keyFor('account-failure', user.login_id)]);
       await client.query('COMMIT');
     } catch (error) { await client.query('ROLLBACK'); throw error; }
     finally { client.release(); }
@@ -133,4 +129,4 @@ function requireUser(req, res, next) {
   if (req.method === 'GET' || req.method === 'HEAD') return res.redirect(303, '/login');
   return res.status(401).render('error', { title: 'ログインが必要です', message: 'ログインしてから操作してください。' });
 }
-module.exports = { isWriteMethod, installAuth, requireUser, hashPassword, verifyPassword };
+module.exports = { isWriteMethod, installAuth, requireUser, hashPassword, verifyPassword, loginIdFrom };
