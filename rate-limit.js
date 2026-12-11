@@ -62,12 +62,20 @@ function createRedisStore(env = process.env, request = fetch) {
       ['EVAL', consumeScript, 1, prefix + key, limit, seconds],
       result => Array.isArray(result) && result.length === 2 && result.every(Number.isSafeInteger)
     ),
-    clear: key => command(['DEL', prefix + key], Number.isSafeInteger)
+    clear: key => command(['DEL', prefix + key], Number.isSafeInteger),
+    save: (key, value, seconds) => command(
+      ['SET', prefix + key, JSON.stringify(value), 'EX', seconds], result => result === 'OK'
+    ),
+    take: async key => {
+      const value = await command(['GETDEL', prefix + key], result => result === null || typeof result === 'string');
+      return value === null ? null : JSON.parse(value);
+    }
   };
 }
 
 function createLocalStore(now = Date.now) {
   const buckets = new Map();
+  const challenges = new Map();
   return {
     async consume(key, limit, seconds) {
       const time = now();
@@ -77,7 +85,17 @@ function createLocalStore(now = Date.now) {
       buckets.set(key, bucket);
       return [bucket.count, bucket.expires - time];
     },
-    async clear(key) { buckets.delete(key); }
+    async clear(key) { buckets.delete(key); },
+    async save(key, value, seconds) {
+      const time = now();
+      for (const [id, entry] of challenges) if (entry.expires <= time) challenges.delete(id);
+      challenges.set(key, { value, expires: time + seconds * 1000 });
+    },
+    async take(key) {
+      const entry = challenges.get(key);
+      challenges.delete(key);
+      return entry && entry.expires > now() ? entry.value : null;
+    }
   };
 }
 
@@ -100,6 +118,11 @@ function createRateLimiter(store) {
     return result;
   }
   const clear = (...parts) => store.clear(keyFor(...parts));
-  return { enforce, failedLogin, clear };
+  return {
+    enforce, failedLogin, clear,
+    passwordAttempt: loginId => consume(keyFor('passkey-password-attempt', loginId), 10, 900),
+    saveChallenge: (id, value, seconds) => store.save(keyFor('passkey-challenge', id), value, seconds),
+    takeChallenge: id => store.take(keyFor('passkey-challenge', id))
+  };
 }
 module.exports = { createRateLimiter, createRedisStore, createLocalStore, clientAddress, keyFor };
