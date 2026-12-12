@@ -46,9 +46,3 @@ npm test / npm run test:postgresで、既存要件・複数インスタンスの
 依存関係はnpm audit、秘密情報はnpm run check:privacyを併用。自動検査の通過は未知の脆弱性の不在を保証しない。
 
 参考：[Vercelのリクエストヘッダー](https://vercel.com/docs/headers/request-headers)、[OWASP Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)。
-
-## パスキー
-
-設定画面から、ログイン中に現在のパスワードを再入力して登録する。登録後はログイン画面の「パスキーでログイン」から端末認証を使える。登録済みのアカウントでパスワードの試行が15分間に10回に達すると、続くパスワード照合を一時停止する。未登録のアカウントには従来の制限を適用する。
-
-WebAuthnのチャレンジはRedisに5分間保存し、検証時に一度だけ取得する。登録チャレンジは開始時のセッションに紐づける。PostgreSQLには公開鍵のみを保存する。HTTPSまたはブラウザがセキュアとして扱うローカル環境が必要。公開前に対象PostgreSQLへ `db/passkeys-migration.sql` を適用する。このSQLはパスキーテーブルと索引を追加し、再実行できる。ローカルは `npm run db:init` で追加できる。
