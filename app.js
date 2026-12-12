@@ -22,6 +22,7 @@ function createApp(pool, store = process.env.VERCEL || process.env.NODE_ENV === 
   app.set('views', path.join(__dirname, 'views'));
   app.set('view engine', 'ejs');
   app.use(express.static(path.join(__dirname, 'public')));
+  app.use(express.json({ limit: '32kb' }));
   app.use(express.urlencoded({ extended: false, limit: '64kb' }));
   app.use((req, res, next) => {
     req.body ||= {};
@@ -58,6 +59,7 @@ function createApp(pool, store = process.env.VERCEL || process.env.NODE_ENV === 
   const limitReads = limitSource('read-source', 180);
   app.use((req, res, next) => req.method === 'GET' || req.method === 'HEAD' ? limitReads(req, res, next) : next());
   app.post('/register', limitSource('register-source', 10), limitSource('register-hour', 60, 3600));
+  app.post(['/login/passkey/options', '/login/passkey/verify'], limitSource('passkey-source', 60));
   app.post('/login', limitSource('login-source', 60), async (req, res, next) => {
     if (await limiter.enforce(req, res, 'login-pair', [clientAddress(req), loginIdFrom(req)], 10, 900)) next();
   });
