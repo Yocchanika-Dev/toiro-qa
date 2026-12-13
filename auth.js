@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
 const scrypt = promisify(crypto.scrypt);
+const { installPasskeys } = require('./passkeys');
 const { clientAddress } = require('./rate-limit');
 const options = { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024 };
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -48,15 +49,17 @@ function installAuth(app, pool, limiter) {
     next();
   });
   const authPage = (res, mode, errors = [], values = {}, status = 200) => res.status(status).render('auth', { title: mode === 'register' ? 'アカウント登録' : 'ログイン', mode, errors, values });
-  async function signIn(req, res, userId) {
+  async function signIn(req, res, userId, { json = false } = {}) {
     const old = tokenFrom(req);
     if (old) await pool.query('DELETE FROM user_sessions WHERE token_hash=$1', [digest(old)]);
     await pool.query('DELETE FROM user_sessions WHERE expires_at <= CURRENT_TIMESTAMP::timestamptz');
     const token = crypto.randomBytes(32).toString('hex');
     await pool.query('INSERT INTO user_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,$3)', [digest(token), userId, new Date(Date.now() + 7 * 86400000)]);
     res.cookie(cookieName(), token, { ...cookieOptions(), maxAge: 7 * 86400000 });
+    if (json) return res.json({ ok: true });
     res.redirect(303, '/questions');
   }
+  installPasskeys(app, pool, limiter, { requireUser, verifyPassword, signIn });
   app.get('/register', (req, res) => req.user ? res.redirect('/questions') : authPage(res, 'register'));
   app.get('/login', (req, res) => req.user ? res.redirect('/questions') : authPage(res, 'login'));
   app.post('/register', async (req, res) => {
@@ -81,21 +84,33 @@ function installAuth(app, pool, limiter) {
     }
     await signIn(req, res, user.id);
   });
+  const retryLogin = 'パスワードの試行回数が上限に達しました。パスキーでログインするか、時間をおいて再試行してください。';
   let dummyHash;
   app.post('/login', async (req, res) => {
     const loginId = loginIdFrom(req);
     const password = typeof req.body.password === 'string' ? req.body.password : '';
     const source = clientAddress(req);
-    const user = (await pool.query('SELECT id,password_hash FROM users WHERE login_id=$1', [loginId])).rows[0];
+    const user = (await pool.query(
+      'SELECT u.id,u.password_hash,(p.user_id IS NOT NULL) AS has_passkey FROM users u LEFT JOIN passkeys p ON p.user_id=u.id WHERE u.login_id=$1 LIMIT 1',
+      [loginId]
+    )).rows[0];
+    if (user?.has_passkey) {
+      const attempt = await limiter.passwordAttempt(loginId);
+      if (!attempt.allowed) {
+        res.set('Retry-After', String(attempt.retryAfter));
+        return authPage(res, 'login', [retryLogin], { login_id: loginId }, 429);
+      }
+    }
     if (!dummyHash) dummyHash = hashPassword(crypto.randomBytes(32).toString('hex'));
     const valid = await verifyPassword(password, user?.password_hash || await dummyHash);
     if (!valid || !user) {
       const failure = await limiter.failedLogin(loginId);
       if (!failure.allowed) res.set('Retry-After', String(failure.retryAfter));
-      return authPage(res, 'login', ['ログインIDまたはパスワードが違います。'], { login_id: loginId }, failure.allowed ? 422 : 429);
+      return authPage(res, 'login', [failure.allowed ? 'ログインIDまたはパスワードが違います。' : retryLogin], { login_id: loginId }, failure.allowed ? 422 : 429);
     }
     await limiter.clear('login-pair', [source,loginId]);
     await limiter.clear('account-failure', loginId);
+    if (user.has_passkey) await limiter.clear('passkey-password-attempt', loginId);
     await signIn(req, res, user.id);
   });
   app.post('/logout', async (req, res) => {

@@ -9,5 +9,14 @@
 <label>パスワード<input type="password" name="password" required <%= mode === 'register' ? 'minlength=12' : '' %> maxlength="128" autocomplete="<%= mode === 'register' ? 'new-password' : 'current-password' %>"></label>
 <% if (mode === 'register') { %><label>パスワード（確認）<input type="password" name="password_confirm" required minlength="12" maxlength="128" autocomplete="new-password"></label><p class="subtle">パスワードは12文字以上。他のサービスと使い回さないでください。現在、パスワードを忘れた場合の再設定機能はありません。</p><% } %>
 <button class="button" type="submit"><%= mode === 'register' ? '登録してはじめる' : 'ログインする' %></button>
-</form><p><% if (mode === 'register') { %>登録済みの方は <a href="/login">ログイン</a><% } else { %>はじめての方は <a href="/register">アカウント登録</a><% } %></p></section>
+</form>
+<% if (mode === 'login') { %>
+<form class="stack" method="post" action="/login/passkey/options" data-passkey="login">
+  <input type="hidden" name="_csrf" value="<%= csrfToken %>">
+  <button class="button" type="submit">パスキーでログイン</button>
+  <p role="status"></p>
+</form>
+<script src="/passkeys.js" defer></script>
+<% } %>
+<p><% if (mode === 'register') { %>登録済みの方は <a href="/login">ログイン</a><% } else { %>はじめての方は <a href="/register">アカウント登録</a><% } %></p></section>
 <%- include('partials/footer') %>
