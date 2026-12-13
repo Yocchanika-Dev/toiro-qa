@@ -26,7 +26,7 @@ function createApp(pool, store = process.env.VERCEL || process.env.NODE_ENV === 
   app.use(express.urlencoded({ extended: false, limit: '64kb' }));
   app.use((req, res, next) => {
     req.body ||= {};
-    // HTMLフォームのPOSTを、指定された更新・削除ルートに振り分ける。
+    // HTMLフォームで送信できるPOSTを、許可したPATCH・DELETEに変換する。
     const method = req.body._method;
     if (req.method === 'POST' && (method === 'PATCH' || method === 'DELETE')) {
       req.method = method;
@@ -183,8 +183,8 @@ function createApp(pool, store = process.env.VERCEL || process.env.NODE_ENV === 
   function missing(res) { return res.status(404).render('error', { title: '質問が見つかりません', message: '質問は削除されたか、URLが間違っています。' }); }
   function forbidden(res) { return res.status(403).render('error', { title: '操作できません', message: '自分の投稿だけを編集・削除できます。' }); }
 
-  // Create：フォーム値を検証し、プレースホルダーでDBへ保存する。
   app.post('/questions', requireUser, limitPosts('new-question', 10), async (req, res) => {
+    // 投稿者名はログイン中のユーザー情報を使い、フォームからの指定を上書きする。
     const { data, errors } = validate({ ...req.body, author_name: req.user.display_name });
     if (errors.length) return res.status(422).render('form', { title: '質問する', question: data, errors, editing: false });
     const { rows } = await pool.query('INSERT INTO questions (title, content, author_name, category, user_id) VALUES ($1,$2,$3,$4,$5) RETURNING id', [data.title, data.content, data.author_name, data.category, req.user.id]);
@@ -234,11 +234,11 @@ function createApp(pool, store = process.env.VERCEL || process.env.NODE_ENV === 
     }
     res.redirect(303, req.body.answer_id ? await answerLocation(question.id,req.body.answer_id) : answersPage(question.id,req.body.page));
   });
-  // Update：URLのIDで対象を特定。投稿者名は元の値を保持する。
   app.patch('/questions/:id', requireUser, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);
     if (question.user_id !== req.user.id) return forbidden(res);
+    // 投稿時の表示名を保持し、編集対象はタイトル・本文・カテゴリに限る。
     const { data, errors } = validate({ ...req.body, author_name: question.author_name });
     if (errors.length) return res.status(422).render('form', { title: '質問を編集', question: { ...question, ...data }, errors, editing: true });
     const result = await pool.query('UPDATE questions SET title=$1, content=$2, category=$3, updated_at=CURRENT_TIMESTAMP WHERE id=$4 AND user_id=$5 RETURNING id', [data.title, data.content, data.category, question.id, req.user.id]);
@@ -251,7 +251,6 @@ function createApp(pool, store = process.env.VERCEL || process.env.NODE_ENV === 
     if (question.user_id !== req.user.id) return forbidden(res);
     res.render('delete', { title: '質問の削除', question });
   });
-  // Delete：外部キーのON DELETE CASCADEで関連回答も同時に削除される。
   app.delete('/questions/:id', requireUser, async (req, res) => {
     const question = await getQuestion(req.params.id);
     if (!question) return missing(res);

@@ -1,4 +1,3 @@
--- 将来のログイン追加時に、投稿とユーザーを関連付けられる設計。
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
   display_name VARCHAR(50) NOT NULL,
@@ -20,6 +19,7 @@ CREATE TABLE IF NOT EXISTS questions (
 );
 CREATE TABLE IF NOT EXISTS answers (
   id SERIAL PRIMARY KEY,
+  -- 質問の削除と同じ処理で、その質問への回答も削除する。
   question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
   user_id INTEGER REFERENCES users(id),
   author_name VARCHAR(50) NOT NULL CHECK (length(trim(author_name)) > 0),
