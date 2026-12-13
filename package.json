@@ -12,7 +12,16 @@
     "check:privacy": "node scripts/check-privacy.js",
     "test": "node --test test/*.test.js"
   },
-  "engines": { "node": ">=22.9" },
-  "dependencies": { "express": "5.2.1", "ejs": "7.0.1", "pg": "8.23.1" },
-  "devDependencies": { "pg-mem": "3.0.14" }
+  "engines": {
+    "node": ">=22.9"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "13.3.2",
+    "ejs": "7.0.1",
+    "express": "5.2.1",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "pg-mem": "3.0.14"
+  }
 }

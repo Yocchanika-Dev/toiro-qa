@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { createHash, generateKeyPairSync, randomBytes, sign } = require('node:crypto');
+const { isoCBOR } = require('@simplewebauthn/server/helpers');
 const { newDb, DataType } = require('pg-mem');
 const { createApp } = require('../app');
 const { hashPassword } = require('../auth');
@@ -117,6 +119,66 @@ test('共有頻度制限・ロック妨害防止・ページ分割・Preview分�
   assert.equal((await post(route, {_method:'DELETE'}, second)).status, 303);
   assert.equal((await get(route)).status, 404);
 
+  const passkeyPost = (path, body) => fetch(second + path, {
+    method: 'POST', redirect: 'manual',
+    headers: { origin: base, cookie, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...body, _csrf: csrf })
+  });
+  assert.equal((await passkeyPost('/account/passkeys/options', { password: 'wrong' })).status, 400);
+  const registration = await (await passkeyPost('/account/passkeys/options', {
+    password: 'Shared-IP-test-password!'
+  })).json();
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const { x, y } = publicKey.export({ format: 'jwk' });
+  const credential = randomBytes(32);
+  const id = credential.toString('base64url');
+  const hash = value => createHash('sha256').update(value).digest();
+  const rpHash = hash(new URL(base).hostname);
+  const clientData = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin: base }));
+  const publicCose = isoCBOR.encode(new Map([
+    [1, 2], [3, -7], [-1, 1], [-2, Buffer.from(x, 'base64url')], [-3, Buffer.from(y, 'base64url')]
+  ]));
+  const authData = Buffer.concat([
+    rpHash, Buffer.from([0x45, 0, 0, 0, 0]), Buffer.alloc(16), Buffer.from([0, credential.length]), credential, publicCose
+  ]);
+  const registrationResponse = {
+    id, rawId: id, type: 'public-key', clientExtensionResults: {},
+    response: {
+      clientDataJSON: clientData('webauthn.create', registration.options.challenge).toString('base64url'),
+      attestationObject: Buffer.from(isoCBOR.encode(new Map([
+        ['fmt', 'none'], ['authData', authData], ['attStmt', new Map()]
+      ]))).toString('base64url')
+    }
+  };
+  const enrollment = { id: registration.id, response: registrationResponse };
+  assert.equal((await passkeyPost('/account/passkeys/verify', enrollment)).status, 200);
+  assert.equal((await passkeyPost('/account/passkeys/verify', enrollment)).status, 400);
+
+  // Account-wide exhaustion must be independent of the sender's own login-pair counter.
+  for (let i = 0; i < 10; i++) await store.consume(keyFor('passkey-password-attempt', 'shared_ip_user'), 10, 900);
+  cookie = ''; csrf = '';
+  const blocked = await post('/login', { login_id: 'shared_ip_user', password: 'Shared-IP-test-password!' });
+  assert.equal(blocked.status, 429);
+  assert.match(await blocked.text(), /パスキーでログインするか/);
+
+  const authentication = await (await passkeyPost('/login/passkey/options', {})).json();
+  const loginData = clientData('webauthn.get', authentication.options.challenge);
+  const assertionData = Buffer.concat([rpHash, Buffer.from([0x05, 0, 0, 0, 1])]);
+  const assertion = { id: authentication.id, response: {
+    id, rawId: id, type: 'public-key', clientExtensionResults: {},
+    response: {
+      clientDataJSON: loginData.toString('base64url'),
+      authenticatorData: assertionData.toString('base64url'),
+      signature: sign('sha256', Buffer.concat([assertionData, hash(loginData)]), privateKey).toString('base64url'),
+      userHandle: registration.options.user.id
+    }
+  } };
+  const passkeyLogin = await passkeyPost('/login/passkey/verify', assertion);
+  assert.equal(passkeyLogin.status, 200);
+  assert.equal((await passkeyPost('/login/passkey/verify', assertion)).status, 400);
+  cookie = passkeyLogin.headers.get('set-cookie').split(';')[0];
+  assert.match(await (await get('/account')).text(), /共有IP/);
+
   for (let i = 0; i < 180; i++) await store.consume(keyFor('read-source', '127.0.0.1'), 180, 60);
   for (let i = 0; i < 120; i++) await store.consume(keyFor('write-source', '127.0.0.1'), 120, 60);
   for (let i = 0; i < 10; i++) await store.consume(keyFor('login-pair', ['127.0.0.1', 'shared_ip_user']), 10, 900);
@@ -141,6 +203,7 @@ test('共有頻度制限・ロック妨害防止・ページ分割・Preview分�
 
 test('Redis RESTへのコマンドと障害時の拒否', async () => {
   const calls = [];
+  const saved = new Map();
   const env = {
     VERCEL_ENV: 'preview',
     UPSTASH_REDIS_REST_URL: 'https://redis.example.test',
@@ -150,12 +213,26 @@ test('Redis RESTへのコマンドと障害時の拒否', async () => {
     const command = JSON.parse(options.body);
     calls.push(command);
     assert.equal(options.headers.Authorization, 'Bearer test-token');
-    return Response.json({ result: command[0] === 'EVAL' ? [2, 1500] : 1 });
+    const [operation, key, value] = command;
+    if (operation === 'SET') {
+      saved.set(key, value);
+      return Response.json({ result: 'OK' });
+    }
+    if (operation === 'GETDEL') {
+      const result = saved.get(key) ?? null;
+      saved.delete(key);
+      return Response.json({ result });
+    }
+    return Response.json({ result: operation === 'EVAL' ? [2, 1500] : 1 });
   });
   assert.deepEqual(await store.consume('bucket', 1, 60), [2, 1500]);
   assert.deepEqual(calls[0].slice(2), [1, 'webbit:rate-limit:preview:bucket', 1, 60]);
   await store.clear('bucket');
   assert.deepEqual(calls[1], ['DEL', 'webbit:rate-limit:preview:bucket']);
+  await store.save('challenge', { challenge: 'test' }, 300);
+  assert.deepEqual(calls[2].slice(-2), ['EX', 300]);
+  assert.deepEqual(await store.take('challenge'), { challenge: 'test' });
+  assert.equal(await store.take('challenge'), null);
   const unavailable = createRedisStore(env, async () => Response.json({ result: null }));
   await assert.rejects(unavailable.consume('bucket', 1, 60), { status: 503 });
 });
